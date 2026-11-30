@@ -51,6 +51,8 @@ namespace EasyVCR.Tests
 
         public static string RawDataUrl => "https://raw.githubusercontent.com/EasyPost/easyvcr-csharp/master/LICENSE.txt";
 
+        public static string PostDataUrl => "https://httpbin.org/post";
+
         public async Task<HttpResponseMessage> GetJsonDataRawResponse()
         {
             return await Client.GetAsync(JsonDataUrl);
