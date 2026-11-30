@@ -386,7 +386,7 @@ namespace EasyVCR.Tests
 
             // record baseline request first
             var client = HttpClients.NewHttpClient(cassette, Mode.Record);
-            var _ = await client.PostAsync(FakeDataService.JsonDataUrl, bodyData1);
+            var _ = await client.PostAsync(FakeDataService.PostDataUrl, bodyData1);
 
             // try to replay the request with different body data
             client = HttpClients.NewHttpClient(cassette, Mode.Replay, new AdvancedSettings
@@ -396,7 +396,7 @@ namespace EasyVCR.Tests
 
             // should fail since we're strictly in replay mode and there's no exact match
             await Assert.ThrowsExceptionAsync<VCRException>(async () =>
-                await client.PostAsync(FakeDataService.JsonDataUrl, bodyData2));
+                await client.PostAsync(FakeDataService.PostDataUrl, bodyData2));
         }
 
         [TestMethod]
@@ -410,7 +410,7 @@ namespace EasyVCR.Tests
 
             // record baseline request first
             var client = HttpClients.NewHttpClient(cassette, Mode.Record);
-            var _ = await client.PostAsync(FakeDataService.JsonDataUrl, bodyData1);
+            var _ = await client.PostAsync(FakeDataService.PostDataUrl, bodyData1);
 
             // try to replay the request with no custom match rule
             client = HttpClients.NewHttpClient(cassette, Mode.Replay, new AdvancedSettings()
@@ -419,7 +419,7 @@ namespace EasyVCR.Tests
             });
 
             // should pass since it passes the default match rules
-            await client.PostAsync(FakeDataService.JsonDataUrl, bodyData1);
+            await client.PostAsync(FakeDataService.PostDataUrl, bodyData1);
 
             // try to replay the request with a custom match rule
             client = HttpClients.NewHttpClient(cassette, Mode.Replay, new AdvancedSettings
@@ -431,7 +431,7 @@ namespace EasyVCR.Tests
 
             // should fail since the custom match rule always returns false and there's never a match
             await Assert.ThrowsExceptionAsync<VCRException>(async () =>
-                await client.PostAsync(FakeDataService.JsonDataUrl, bodyData2));
+                await client.PostAsync(FakeDataService.PostDataUrl, bodyData2));
         }
 
         [TestMethod]
@@ -445,7 +445,7 @@ namespace EasyVCR.Tests
 
             // record baseline request first
             var client = HttpClients.NewHttpClient(cassette, Mode.Record);
-            var _ = await client.PostAsync(FakeDataService.JsonDataUrl, bodyData1);
+            var _ = await client.PostAsync(FakeDataService.PostDataUrl, bodyData1);
 
             // try to replay the request with different body data, but ignoring the differences
             var ignoreElements = new List<CensorElement>
@@ -458,7 +458,7 @@ namespace EasyVCR.Tests
             });
 
             // should succeed since we're ignoring the differences
-            var response = await client.PostAsync(FakeDataService.JsonDataUrl, bodyData2);
+            var response = await client.PostAsync(FakeDataService.PostDataUrl, bodyData2);
             Assert.IsNotNull(response);
             Assert.IsTrue(Utilities.ResponseCameFromRecording(response));
         }
