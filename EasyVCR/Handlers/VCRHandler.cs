@@ -41,7 +41,7 @@ namespace EasyVCR.Handlers
 
             _cassette = cassette;
             _mode = mode;
-            _censors = advancedSettings?.Censors ?? new Censors();
+            _censors = advancedSettings?.Censors ?? Censors.Default;
             _interactionConverter = advancedSettings?.InteractionConverter ?? new DefaultInteractionConverter();
             _matchRules = advancedSettings?.MatchRules ?? MatchRules.Default;
             _useOriginalDelay = advancedSettings?.SimulateDelay ?? false;

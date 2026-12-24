@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using EasyVCR.InternalUtilities.JSON;
@@ -13,15 +16,77 @@ namespace EasyVCR.Tests
     public class CensorsTest
     {
         /// <summary>
-        ///     Test that the default censor set is constructed without throwing an exception
+        ///     Test that credential headers are censored, and replay still works, when no censors are configured
         /// </summary>
         [TestMethod]
-        public void TestDefaultCensors()
+        [DataRow("no_settings")]
+        [DataRow("default_settings")]
+        [DataRow("null_censors")]
+        public async Task TestDefaultCensors(string scenario)
         {
-            var censors = Censors.Default;
+            AdvancedSettings? settings = scenario switch
+            {
+                "default_settings" => new AdvancedSettings(),
+                "null_censors" => new AdvancedSettings { Censors = null },
+                _ => null
+            };
 
-            // if we don't throw an exception by this point, we're good
-            Assert.IsTrue(true);
+            var cassette = await RecordCredentials($"test_default_censors_{scenario}", settings);
+
+            var interaction = cassette.Read().Single();
+            Assert.AreEqual("*****", interaction.Request.RequestHeaders["Authorization"]);
+            Assert.AreEqual("*****", interaction.Request.RequestHeaders["X-Api-Key"]);
+            Assert.AreEqual("*****", interaction.Response.ResponseHeaders["Set-Cookie"]);
+            Assert.AreEqual("application/json", interaction.Request.RequestHeaders["Accept"]);
+            Assert.AreEqual("{\"id\":\"shp_123\"}", interaction.Response.Body);
+
+            // the credentials used when replaying don't need to match the ones used when recording
+            var client = HttpClients.NewHttpClient(cassette, Mode.Replay, settings);
+            var response = await client.SendAsync(CredentialRequest("other"));
+            Assert.AreEqual("{\"id\":\"shp_123\"}", await response.Content.ReadAsStringAsync());
+        }
+
+        /// <summary>
+        ///     Test that censoring can be turned off
+        /// </summary>
+        [TestMethod]
+        public async Task TestNoCensors()
+        {
+            var cassette = await RecordCredentials("test_no_censors", new AdvancedSettings { Censors = new Censors() });
+
+            Assert.AreEqual("Bearer secret", cassette.Read().Single().Request.RequestHeaders["Authorization"]);
+        }
+
+        private static async Task<Cassette> RecordCredentials(string cassetteName, AdvancedSettings? settings)
+        {
+            var cassette = TestUtils.GetCassette(cassetteName);
+            cassette.Erase(); // Erase cassette before recording
+            var client = HttpClients.NewHttpClientWithHandler(new FakeServer(), cassette, Mode.Record, settings);
+            await client.SendAsync(CredentialRequest("secret"));
+            return cassette;
+        }
+
+        private static HttpRequestMessage CredentialRequest(string credential)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "https://example.com/shipments");
+            request.Headers.Add("Authorization", $"Bearer {credential}");
+            request.Headers.Add("X-Api-Key", credential);
+            request.Headers.Add("Accept", "application/json");
+            return request;
+        }
+
+        private class FakeServer : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"id\":\"shp_123\"}"),
+                    RequestMessage = request
+                };
+                response.Headers.Add("Set-Cookie", "session=secret");
+                return Task.FromResult(response);
+            }
         }
 
         /// <summary>

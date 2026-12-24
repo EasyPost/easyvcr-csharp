@@ -2,6 +2,9 @@
 
 ## Next Release
 
+- [BREAKING CHANGE] Headers that contain credentials (`Authorization`, `Cookie`, `Proxy-Authorization`, `Set-Cookie` and `X-Api-Key`) are now censored by default
+  - Only applies if you don't set your own `Censors`. Use `new Censors()` to restore the previous behavior
+  - If you match requests by these headers, cassettes recorded with the previous default need to be re-recorded
 - Fix sensitive data being recorded despite matching a censor when:
   - A case-insensitive `TextCensorElement` differed in case from the data
   - A `KeyCensorElement` was used with form data, or with JSON or XML that could not be parsed (e.g. truncated or newline-delimited)

@@ -25,9 +25,10 @@ namespace EasyVCR
         private readonly List<RegexCensorElement> _pathElementsToCensor;
 
         /// <summary>
-        ///     Default censors is to not censor anything.
+        ///     Default censors is to censor headers that contain credentials (e.g. Authorization, cookies).
+        ///     Use <c>new Censors()</c> to not censor anything.
         /// </summary>
-        public static Censors Default => new Censors();
+        public static Censors Default => new Censors().CensorHeaders(Defaults.CredentialHeadersToHide.Select(header => new KeyCensorElement(header, false)));
 
         /// <summary>
         ///     Default sensitive censors is to censor common private information (i.e. API keys, auth tokens, etc.)
@@ -36,10 +37,7 @@ namespace EasyVCR
         {
             get
             {
-                var censors = new Censors();
-
-                var headerCensors = Defaults.CredentialHeadersToHide.Select(header => new KeyCensorElement(header, false)).ToList();
-                censors.CensorHeaders(headerCensors);
+                var censors = Default;
 
                 var queryParamCensors = Defaults.CredentialParametersToHide.Select(queryParam => new KeyCensorElement(queryParam, false)).ToList();
                 censors.CensorQueryParameters(queryParamCensors);
