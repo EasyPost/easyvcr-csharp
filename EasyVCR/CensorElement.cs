@@ -1,5 +1,6 @@
 using System;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json.Linq;
 
 namespace EasyVCR
 {
@@ -79,7 +80,11 @@ namespace EasyVCR
             // otherwise, return the original value
             var inputValueString = value?.ToString() ?? string.Empty;
             var compareValueString = Value?.ToString() ?? string.Empty;
-            return !Matches(value!) ? inputValueString : inputValueString.Replace(compareValueString, replacement);
+            if (compareValueString.Length == 0 || !Matches(value!)) return inputValueString;
+
+            // string.Replace is always case-sensitive (and has no case-insensitive overload in .NET Standard 2.0)
+            var options = RegexOptions.CultureInvariant | (CaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase);
+            return Regex.Replace(inputValueString, Regex.Escape(compareValueString), _ => replacement, options);
         }
     }
 
@@ -108,6 +113,28 @@ namespace EasyVCR
             // we only care about the key here
             var compareKeyString = (string)Value;
             return CaseSensitive ? compareKeyString.Equals(key) : compareKeyString.Equals(key, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        ///     Replace any values that appear to belong to this key in unstructured text.
+        ///     Recognizes form data (<c>key=value</c>), JSON fragments (<c>"key": "value"</c>) and XML elements (<c>&lt;key&gt;value&lt;/key&gt;</c>).
+        /// </summary>
+        /// <param name="value">Text to apply the replacement to.</param>
+        /// <param name="replacement">Replacement for the values.</param>
+        /// <returns>The text with any recognized values replaced.</returns>
+        internal string ReplaceInText(string value, string replacement)
+        {
+            var options = RegexOptions.CultureInvariant | (CaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase);
+            var key = Regex.Escape((string)Value);
+            // form data may have the key percent-encoded
+            var formKey = $"(?:{key}|{Regex.Escape(Uri.EscapeDataString((string)Value))})";
+
+            // key=value
+            value = Regex.Replace(value, $@"(?<![\w.%-])({formKey}=)[^&\s""'<>]+", match => match.Groups[1].Value + replacement, options);
+            // "key": "value" (the closing quote may be missing if the body is truncated), "key": 123
+            value = Regex.Replace(value, $@"(""{key}""\s*:\s*)(?:""(?:[^""\\]|\\.)*(?:""|\\?\z)|[^\s"",\[\]{{}}]+)", match => $"{match.Groups[1].Value}\"{replacement}\"", options | RegexOptions.Singleline);
+            // <key>value</key>
+            return Regex.Replace(value, $@"(<{key}(?:\s[^<>]*)?>)[^<]+", match => match.Groups[1].Value + replacement, options);
         }
     }
 
@@ -179,8 +206,48 @@ namespace EasyVCR
             }
             catch (RegexMatchTimeoutException)
             {
-                return false;
+                // we can't tell whether the value is sensitive, so censor it rather than risk recording it
+                return true;
             }
+        }
+    }
+
+    /// <summary>
+    ///     A censor element, used to censor anything that looks like a well-known credential, regardless of the key it is stored under.
+    ///     Detects EasyPost, AWS, GitHub, Google, Slack and Stripe keys, JSON Web Tokens, Basic/Bearer credentials and private keys.
+    ///     This is a safety net, not a replacement for censoring known keys: it can't recognize passwords or other free-form secrets.
+    /// </summary>
+    public class SecretCensorElement : RegexCensorElement
+    {
+        // Only add formats that are distinctive enough to not match ordinary data
+        private const string SecretPattern =
+            @"\bEZ[AT]K[A-Za-z0-9]{54,}" + // EasyPost
+            @"|\b(?:AKIA|ASIA)[A-Z2-7]{16}\b" + // AWS
+            @"|\bgh[pousr]_[A-Za-z0-9]{36,}|\bgithub_pat_[A-Za-z0-9_]{36,}" + // GitHub
+            @"|\bAIza[A-Za-z0-9_-]{35}" + // Google
+            @"|\bxox[a-z]-[A-Za-z0-9-]{10,}" + // Slack
+            @"|\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|\bwhsec_[A-Za-z0-9]{16,}" + // Stripe
+            @"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*" + // JSON Web Token
+            @"|\b(?:[Bb]earer|[Bb]asic) [A-Za-z0-9+/._~-]{16,}=*" + // Authorization header value
+            @"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)";
+
+        /// <summary>
+        ///     Constructor for a new secret censor element.
+        /// </summary>
+        public SecretCensorElement() : base(SecretPattern, true)
+        {
+        }
+
+        /// <summary>
+        ///     Checks whether the provided value contains a well-known credential.
+        /// </summary>
+        /// <param name="value">The value to check.</param>
+        /// <param name="key">The key to check.</param>
+        /// <returns>True if the value contains a credential, false otherwise.</returns>
+        internal override bool Matches(object value, string? key = null)
+        {
+            // objects and arrays are searched element by element, so only the secret itself is censored rather than its whole parent
+            return !(value is JContainer) && base.Matches(value, key);
         }
     }
 }

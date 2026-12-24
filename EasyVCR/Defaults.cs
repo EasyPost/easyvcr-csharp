@@ -22,7 +22,11 @@ namespace EasyVCR
         /// </summary>
         internal static List<string> CredentialHeadersToHide => new List<string>
         {
-            "authorization"
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+            "set-cookie",
+            "x-api-key"
         };
 
         /// <summary>
@@ -37,8 +41,10 @@ namespace EasyVCR
             "api_token",
             "client_id",
             "client_secret",
+            "id_token",
             "key",
             "password",
+            "refresh_token",
             "secret",
             "token",
             "username"

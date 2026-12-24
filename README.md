@@ -70,11 +70,21 @@ Censor sensitive data in the request and response, such as API keys and auth tok
 Can censor:
 
 - Request and response headers (via key name)
-- Request and response bodies (via key name) (JSON only)
+- Request and response bodies (via key name, text or regex pattern matching)
 - Request query parameters (via key name)
 - Request URL path elements (via regex pattern matching)
+- Well-known credentials, such as EasyPost API keys, wherever they are (via `SecretCensorElement`)
 
-**Default**: *Disabled*
+**Default**: *Disabled*. **Cassettes will contain your API keys unless you set up censors.** Use `Censors.DefaultSensitive` to censor common credentials:
+
+```csharp
+var advancedSettings = new AdvancedSettings()
+{
+    Censors = Censors.DefaultSensitive
+};
+```
+
+Or define your own:
 
 ```csharp
 using EasyVCR;
@@ -84,11 +94,12 @@ var cassette = new Cassette("path/to/cassettes", "my_cassette");
 var headerCensors = new List<KeyCensorElement> {
     new("Authorization", false), // Hide the Authorization header
 };
-var bodyCensors = new List<KeyCensorElement> {
-    new("table", true), // Hide the table element (case sensitive) in the request and response body
+var bodyCensors = new List<CensorElement> {
+    new KeyCensorElement("table", true), // Hide the table element (case sensitive) in the request and response body
+    new SecretCensorElement(), // Hide anything that looks like a well-known credential
 };
-var pathCensors = new List<PatternCensorElement> {
-    new(".*\\d{4}.*"), // Hide any path element that contains 4 digits
+var pathCensors = new List<RegexCensorElement> {
+    new("\\d{4}", false), // Hide any path element that contains 4 digits
 };
 var censors = new Censors().CensorHeaders(headerCensors)
                            .CensorBodyElements(bodyCensors)
@@ -101,6 +112,14 @@ var advancedSettings = new AdvancedSettings()
 
 var httpClient = HttpClients.NewHttpClient(cassette, Mode.Record, advancedSettings);
 ```
+
+Choosing a body censor:
+
+- `KeyCensorElement`: best for JSON and XML. In other bodies, values are censored if written as `key=value`, `"key": "value"` or `<key>value</key>`. Personal information in API responses (e.g. names, emails, addresses) is best censored by key.
+- `TextCensorElement` and `RegexCensorElement`: best when the value is known or follows a pattern. If a pattern takes too long to evaluate, the value (or the whole body, for plain text and HTML) is censored.
+- `SecretCensorElement`: a safety net for credentials in unexpected places. It can't recognize passwords or other free-form secrets.
+
+Always review cassettes before committing them.
 
 ### Delay
 
