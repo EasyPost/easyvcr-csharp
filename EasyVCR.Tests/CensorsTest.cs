@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using EasyVCR.InternalUtilities.JSON;
@@ -12,15 +16,77 @@ namespace EasyVCR.Tests
     public class CensorsTest
     {
         /// <summary>
-        ///     Test that the default censor set is constructed without throwing an exception
+        ///     Test that credential headers are censored, and replay still works, when no censors are configured
         /// </summary>
         [TestMethod]
-        public void TestDefaultCensors()
+        [DataRow("no_settings")]
+        [DataRow("default_settings")]
+        [DataRow("null_censors")]
+        public async Task TestDefaultCensors(string scenario)
         {
-            var censors = Censors.Default;
+            AdvancedSettings? settings = scenario switch
+            {
+                "default_settings" => new AdvancedSettings(),
+                "null_censors" => new AdvancedSettings { Censors = null },
+                _ => null
+            };
 
-            // if we don't throw an exception by this point, we're good
-            Assert.IsTrue(true);
+            var cassette = await RecordCredentials($"test_default_censors_{scenario}", settings);
+
+            var interaction = cassette.Read().Single();
+            Assert.AreEqual("*****", interaction.Request.RequestHeaders["Authorization"]);
+            Assert.AreEqual("*****", interaction.Request.RequestHeaders["X-Api-Key"]);
+            Assert.AreEqual("*****", interaction.Response.ResponseHeaders["Set-Cookie"]);
+            Assert.AreEqual("application/json", interaction.Request.RequestHeaders["Accept"]);
+            Assert.AreEqual("{\"id\":\"shp_123\"}", interaction.Response.Body);
+
+            // the credentials used when replaying don't need to match the ones used when recording
+            var client = HttpClients.NewHttpClient(cassette, Mode.Replay, settings);
+            var response = await client.SendAsync(CredentialRequest("other"));
+            Assert.AreEqual("{\"id\":\"shp_123\"}", await response.Content.ReadAsStringAsync());
+        }
+
+        /// <summary>
+        ///     Test that censoring can be turned off
+        /// </summary>
+        [TestMethod]
+        public async Task TestNoCensors()
+        {
+            var cassette = await RecordCredentials("test_no_censors", new AdvancedSettings { Censors = new Censors() });
+
+            Assert.AreEqual("Bearer secret", cassette.Read().Single().Request.RequestHeaders["Authorization"]);
+        }
+
+        private static async Task<Cassette> RecordCredentials(string cassetteName, AdvancedSettings? settings)
+        {
+            var cassette = TestUtils.GetCassette(cassetteName);
+            cassette.Erase(); // Erase cassette before recording
+            var client = HttpClients.NewHttpClientWithHandler(new FakeServer(), cassette, Mode.Record, settings);
+            await client.SendAsync(CredentialRequest("secret"));
+            return cassette;
+        }
+
+        private static HttpRequestMessage CredentialRequest(string credential)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "https://example.com/shipments");
+            request.Headers.Add("Authorization", $"Bearer {credential}");
+            request.Headers.Add("X-Api-Key", credential);
+            request.Headers.Add("Accept", "application/json");
+            return request;
+        }
+
+        private class FakeServer : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"id\":\"shp_123\"}"),
+                    RequestMessage = request
+                };
+                response.Headers.Add("Set-Cookie", "session=secret");
+                return Task.FromResult(response);
+            }
         }
 
         /// <summary>
@@ -377,13 +443,6 @@ namespace EasyVCR.Tests
             Assert.IsTrue(textData.Contains(censorString));
         }
 
-        [Ignore("Can't use KeyCensorElement on HTML bodies")]
-        [TestMethod]
-        public async Task TestKeyCensorOnHtml()
-        {
-            Assert.Fail("Can't use KeyCensorElement on HTML bodies");
-        }
-
         [TestMethod]
         public async Task TestRegexCensorOnHtml()
         {
@@ -458,13 +517,6 @@ namespace EasyVCR.Tests
             // censored word should no longer exist, and censor string should exist
             Assert.IsFalse(textData.Contains(textToCensor));
             Assert.IsTrue(textData.Contains(censorString));
-        }
-
-        [Ignore("Can't use KeyCensorElement on plain text bodies")]
-        [TestMethod]
-        public async Task TestKeyCensorOnText()
-        {
-            Assert.Fail("Can't use KeyCensorElement on plain text bodies");
         }
 
         /// <summary>
@@ -669,6 +721,134 @@ namespace EasyVCR.Tests
             Assert.AreEqual(
                 "{\"number\":\"censored-by-test\",\"boolean\":\"censored-by-test\"}",
                 result);
+        }
+
+        private static string CensorBody(string body, params CensorElement[] elements)
+        {
+            var censors = new Censors().CensorBodyElements(elements);
+            return censors.ApplyBodyParametersCensors(body, InternalUtilities.ContentTypeExtensions.DetermineContentType(body));
+        }
+
+        [TestMethod]
+        [DataRow("token=SecretValue", "token=*****")]
+        [DataRow("token=secretvalue", "token=*****")]
+        [DataRow("SECRETVALUE and secretvalue", "***** and *****")]
+        public void TestTextCensorCaseInsensitive(string body, string expected)
+        {
+            Assert.AreEqual(expected, CensorBody(body, new TextCensorElement("SecretValue", false)));
+        }
+
+        [TestMethod]
+        public void TestTextCensorTreatsValueAndReplacementLiterally()
+        {
+            var censors = new Censors("$0").CensorBodyElements(new[] { new TextCensorElement("a.b", false) });
+
+            Assert.AreEqual("$0 axb", censors.ApplyBodyParametersCensors("A.B axb", InternalUtilities.ContentType.Text));
+        }
+
+        /// <summary>
+        ///     Test KeyCensorElement works on bodies that can't be parsed as JSON or XML
+        /// </summary>
+        [TestMethod]
+        [DataRow("a=1&client_secret=abc123&b=2", "a=1&client_secret=*****&b=2")] // form data
+        [DataRow("client_secret_hint=abc123", "client_secret_hint=abc123")] // different key
+        [DataRow("{\"client_secret\":\"abc123\"}\n{\"client_secret\": \"abc\\\"123\"}", "{\"client_secret\":\"*****\"}\n{\"client_secret\": \"*****\"}")] // NDJSON
+        [DataRow("{\"client_secret\":\"abc12", "{\"client_secret\":\"*****\"")] // truncated JSON
+        [DataRow("{\"client_secret\":123,\"a\":", "{\"client_secret\":\"*****\",\"a\":")] // truncated JSON, not a string
+        [DataRow("<html><a href=\"/?client_secret=abc123\">x</a><client_secret id=\"1\">abc123</client_secret></html>", "<html><a href=\"/?client_secret=*****\">x</a><client_secret id=\"1\">*****</client_secret></html>")]
+        public void TestKeyCensorOnUnstructuredBody(string body, string expected)
+        {
+            Assert.AreEqual(expected, CensorBody(body, new KeyCensorElement("client_secret", false)));
+        }
+
+        [TestMethod]
+        public void TestKeyCensorOnFormDataWithEncodedKey()
+        {
+            Assert.AreEqual("card%5Bnumber%5D=*****&x=1", CensorBody("card%5Bnumber%5D=4242&x=1", new KeyCensorElement("card[number]", false)));
+        }
+
+        /// <summary>
+        ///     Test values that are not stored under a key are censored
+        /// </summary>
+        [TestMethod]
+        [DataRow("[\"abc123\",\"other\",1]", "[\"*****\",\"other\",1]")]
+        [DataRow("\"abc123\"", "\"*****\"")]
+        [DataRow("\"other\"", "\"other\"")]
+        public void TestCensorJsonValuesWithoutKeys(string body, string expected)
+        {
+            Assert.AreEqual(expected, CensorBody(body, new TextCensorElement("abc123", true)));
+            Assert.AreEqual(expected, CensorBody(body, new RegexCensorElement("^abc\\d+$", true)));
+        }
+
+        /// <summary>
+        ///     Test that a pattern that takes too long to evaluate censors the data rather than letting it through
+        /// </summary>
+        [TestMethod]
+        public void TestRegexCensorTimeoutCensorsValue()
+        {
+            var slowPattern = new RegexCensorElement(@"^(\w|\w\w)+$", true);
+            var slowValue = new string('a', 60) + "!";
+
+            Assert.AreEqual("{\"a\":\"*****\",\"b\":\"!\"}", CensorBody($"{{\"a\":\"{slowValue}\",\"b\":\"!\"}}", slowPattern));
+            Assert.AreEqual("*****", CensorBody(slowValue, slowPattern));
+        }
+
+        // Test credentials are assembled at runtime so they don't trigger secret scanners
+        private static readonly string[] Secrets =
+        {
+            "EZ" + "AK" + new string('a', 54),
+            "EZ" + "TK" + new string('b', 54),
+            "AK" + "IA" + new string('A', 16),
+            "gh" + "p_" + new string('a', 36),
+            "github" + "_pat_" + new string('a', 82),
+            "AI" + "za" + new string('a', 35),
+            "xo" + "xb-" + new string('1', 12),
+            "sk" + "_live_" + new string('a', 24),
+            "ey" + "J" + new string('a', 20) + ".ey" + "J" + new string('b', 20) + "." + new string('c', 20),
+            "Bearer " + new string('a', 20),
+            "Basic " + new string('a', 20) + "==",
+            "-----BEGIN RSA " + "PRIVATE KEY-----\nabc\n-----END RSA " + "PRIVATE KEY-----",
+        };
+
+        [TestMethod]
+        public void TestSecretCensor()
+        {
+            foreach (var secret in Secrets)
+            {
+                // only the secret is censored, not the elements it is nested in
+                var body = Serialization.ConvertObjectToJson(new { id = "shp_123", nested = new { a = secret, b = new[] { secret, "x" } } });
+                Assert.AreEqual("{\"id\":\"shp_123\",\"nested\":{\"a\":\"*****\",\"b\":[\"*****\",\"x\"]}}", CensorBody(body, new SecretCensorElement()), secret);
+
+                Assert.AreEqual("before ***** after", CensorBody($"before {secret} after", new SecretCensorElement()), secret);
+            }
+        }
+
+        [TestMethod]
+        [DataRow("shp_0a1b2c3d4e5f60718293a4b5c6d7e8f9")]
+        [DataRow("9400100109361124030000")]
+        [DataRow("https://easypost-files.s3.us-west-2.amazonaws.com/files/postage_label/20241208/e8a1b2c3d4e5f60718293a4b5c6d7e8f9.png")]
+        [DataRow("Basic understanding of EasyPost")]
+        [DataRow("417 Montgomery Street, 5th Floor")]
+        public void TestSecretCensorIgnoresOrdinaryData(string value)
+        {
+            Assert.AreEqual(value, CensorBody(value, new SecretCensorElement()));
+        }
+
+        [TestMethod]
+        public void TestDefaultSensitiveCensors()
+        {
+            var censors = Censors.DefaultSensitive;
+            var secret = Secrets[0];
+
+            var headers = censors.ApplyHeaderCensors(new Dictionary<string, string>
+            {
+                { "Authorization", "a" }, { "Cookie", "a" }, { "Set-Cookie", "a" }, { "X-Api-Key", "a" }, { "X-Other", secret }, { "Accept", "a" }
+            });
+            CollectionAssert.AreEqual(new[] { "*****", "*****", "*****", "*****", "*****", "a" }, headers.Values.ToArray());
+
+            Assert.AreEqual("https://example.com/?refresh_token=*****&other=*****&a=b", censors.ApplyUrlCensors($"https://example.com/?refresh_token=abc&other={secret}&a=b"));
+
+            Assert.AreEqual("{\"refresh_token\":\"*****\",\"a\":\"b\"}", censors.ApplyBodyParametersCensors("{\"refresh_token\":\"abc\",\"a\":\"b\"}", InternalUtilities.ContentType.Json));
         }
     }
 }

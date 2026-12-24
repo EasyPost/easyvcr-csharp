@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## Next Release
+
+- [BREAKING CHANGE] Headers that contain credentials (`Authorization`, `Cookie`, `Proxy-Authorization`, `Set-Cookie` and `X-Api-Key`) are now censored by default
+  - Only applies if you don't set your own `Censors`. Use `new Censors()` to restore the previous behavior
+  - If you match requests by these headers, cassettes recorded with the previous default need to be re-recorded
+- Fix sensitive data being recorded despite matching a censor when:
+  - A case-insensitive `TextCensorElement` differed in case from the data
+  - A `KeyCensorElement` was used with form data, or with JSON or XML that could not be parsed (e.g. truncated or newline-delimited)
+  - The value was an item in a JSON list, or was the entire JSON body
+  - A `RegexCensorElement` took too long to evaluate
+- Add `SecretCensorElement` to censor well-known credentials (e.g. EasyPost API keys) regardless of where they are stored
+- `Censors.DefaultSensitive` now also censors well-known credentials, cookies, the `Proxy-Authorization` and `X-Api-Key` headers, and `id_token` and `refresh_token` parameters
+- Cassettes that recorded any of the above uncensored may no longer match and need to be re-recorded. Rotate any live credentials they contain
+
 ## v0.13.0 (2025-12-08)
 
 - Drops support for `netcoreapp3.1` and `net5.0`

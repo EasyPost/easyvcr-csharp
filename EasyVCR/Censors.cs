@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Web;
 using EasyVCR.InternalUtilities;
 using Newtonsoft.Json.Linq;
@@ -24,9 +25,10 @@ namespace EasyVCR
         private readonly List<RegexCensorElement> _pathElementsToCensor;
 
         /// <summary>
-        ///     Default censors is to not censor anything.
+        ///     Default censors is to censor headers that contain credentials (e.g. Authorization, cookies).
+        ///     Use <c>new Censors()</c> to not censor anything.
         /// </summary>
-        public static Censors Default => new Censors();
+        public static Censors Default => new Censors().CensorHeaders(Defaults.CredentialHeadersToHide.Select(header => new KeyCensorElement(header, false)));
 
         /// <summary>
         ///     Default sensitive censors is to censor common private information (i.e. API keys, auth tokens, etc.)
@@ -35,16 +37,19 @@ namespace EasyVCR
         {
             get
             {
-                var censors = new Censors();
-
-                var headerCensors = Defaults.CredentialHeadersToHide.Select(header => new KeyCensorElement(header, false)).ToList();
-                censors.CensorHeaders(headerCensors);
+                var censors = Default;
 
                 var queryParamCensors = Defaults.CredentialParametersToHide.Select(queryParam => new KeyCensorElement(queryParam, false)).ToList();
                 censors.CensorQueryParameters(queryParamCensors);
 
                 var bodyElementCensors = Defaults.CredentialParametersToHide.Select(bodyElement => new KeyCensorElement(bodyElement, false)).ToList();
                 censors.CensorBodyElements(bodyElementCensors);
+
+                // catch well-known credentials stored under any other name
+                var secretCensor = new SecretCensorElement();
+                censors._headersToCensor.Add(secretCensor);
+                censors._queryParamsToCensor.Add(secretCensor);
+                censors._bodyElementsToCensor.Add(secretCensor);
 
                 return censors;
             }
@@ -68,10 +73,9 @@ namespace EasyVCR
         /// </summary>
         /// <param name="elements">
         ///     List of body elements to censor.<br/>
-        ///     JSON: Use <see cref="KeyCensorElement"/> or <see cref="RegexCensorElement"/><br/>. Any <see cref="TextCensorElement"/> will be ignored.<br/>
-        ///     XML: Use <see cref="KeyCensorElement"/> or <see cref="RegexCensorElement"/><br/>. Any <see cref="TextCensorElement"/> will be ignored.<br/>
-        ///     HTML: Use <see cref="TextCensorElement"/> or <see cref="RegexCensorElement"/><br/>. Any <see cref="KeyCensorElement"/> will be ignored.<br/>
-        ///     Plain text: Use <see cref="TextCensorElement"/> or <see cref="RegexCensorElement"/>. Any <see cref="KeyCensorElement"/> will be ignored.<br/>
+        ///     JSON and XML: Prefer <see cref="KeyCensorElement"/>. <see cref="TextCensorElement"/> and <see cref="RegexCensorElement"/> censor the whole value of any element whose value matches.<br/>
+        ///     HTML and plain text: Prefer <see cref="TextCensorElement"/> or <see cref="RegexCensorElement"/>. <see cref="KeyCensorElement"/> only censors values written as form data (key=value), JSON or XML.<br/>
+        ///     Any: Use <see cref="SecretCensorElement"/> to censor well-known credentials, regardless of where they are.<br/>
         /// </param>
         /// <returns>The current Censor object.</returns>
         public Censors CensorBodyElements(IEnumerable<CensorElement> elements)
@@ -326,11 +330,20 @@ namespace EasyVCR
             {
                 switch (censorElement)
                 {
-                    // we cannot process KeyCensorElements in raw text/html
-                    case KeyCensorElement _:
-                        continue;
+                    case KeyCensorElement keyCensorElement:
+                        // there is no structure to look the key up in, so look for common ways of writing a key-value pair
+                        censoredData = keyCensorElement.ReplaceInText(censoredData, censorText);
+                        break;
                     case RegexCensorElement regexCensorElement:
-                        censoredData = regexCensorElement.MatchAndReplaceAsNeeded(censoredData, censorText);
+                        try
+                        {
+                            censoredData = regexCensorElement.MatchAndReplaceAsNeeded(censoredData, censorText);
+                        }
+                        catch (RegexMatchTimeoutException)
+                        {
+                            // we can't tell which part of the data is sensitive, so censor all of it rather than risk recording it
+                            return censorText;
+                        }
                         break;
                     case TextCensorElement textCensorElement:
                         censoredData = textCensorElement.MatchAndReplaceAsNeeded(censoredData, censorText);
@@ -367,10 +380,39 @@ namespace EasyVCR
                 }
                 catch
                 {
-                    // short circuit if body is not a JSON dictionary or JSON list
-                    return data;
+                    // body is not a JSON dictionary or JSON list, so it's a single value or not valid JSON
+                    return CensorJsonValue(data, censorText, elementsToCensors);
                 }
             }
+        }
+
+        /// <summary>
+        ///     Apply censors to a JSON string that is not a dictionary or list.
+        /// </summary>
+        /// <param name="data">JSON string to apply censors to.</param>
+        /// <param name="censorText">Text to use to replace censored elements.</param>
+        /// <param name="elementsToCensors">List of elements to censor.</param>
+        /// <returns>A censored JSON string.</returns>
+        private static string CensorJsonValue(string data, string censorText, IReadOnlyCollection<CensorElement> elementsToCensors)
+        {
+            object value;
+            try
+            {
+                value = JsonSerialization.ConvertJsonToObject<object>(data);
+            }
+            catch (Exception)
+            {
+                // not valid JSON, treat as raw text
+                return CensorTextData(data, censorText, elementsToCensors);
+            }
+
+            if (value is JContainer)
+            {
+                // valid JSON that could not be censored as such, treat as raw text
+                return CensorTextData(data, censorText, elementsToCensors);
+            }
+
+            return ElementShouldBeCensored(foundValue: value, foundKey: null, elementsToCensors) ? JsonSerialization.ConvertObjectToJson(censorText) : data;
         }
 
         /// <summary>
@@ -399,8 +441,8 @@ namespace EasyVCR
                 }
                 catch
                 {
-                    // short circuit if body is not a XML dictionary or XML list
-                    return data;
+                    // body is not a XML dictionary or XML list, treat as raw text
+                    return CensorTextData(data, censorText, elementsToCensors);
                 }
             }
         }
@@ -452,8 +494,8 @@ namespace EasyVCR
                 }
                 else
                 {
-                    // either a primitive or null, no censoring needed
-                    censoredList.Add(entry);
+                    // either a primitive or null, there is no key but the value itself may need to be censored
+                    censoredList.Add(ElementShouldBeCensored(foundValue: entry, foundKey: null, elementsToCensors) ? censorText : entry);
                 }
             }
 
@@ -541,7 +583,7 @@ namespace EasyVCR
         /// <param name="foundKey">The key of the element to evaluate.</param>
         /// <param name="elementsToCensor">A list of elements to censor.</param>
         /// <returns>True if the JSON value should be censored, false otherwise.</returns>
-        private static bool ElementShouldBeCensored(object? foundValue, string foundKey, IReadOnlyCollection<CensorElement> elementsToCensor)
+        private static bool ElementShouldBeCensored(object? foundValue, string? foundKey, IReadOnlyCollection<CensorElement> elementsToCensor)
         {
             if (foundValue == null)
             {
